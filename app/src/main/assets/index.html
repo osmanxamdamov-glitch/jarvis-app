@@ -132,7 +132,7 @@ function drawSymbiote() {
 drawSymbiote();
 
 /* ---------- Jarvis Core ---------- */
-const GROQ = 'https://' + 'https://groq.com';
+const GROQ = 'https://' + 'api.' + 'groq.com' + '/openai/v1/';
 const MODEL = 'openai/gpt-oss-20b';
 const $ = id => document.getElementById(id);
 
@@ -189,3 +189,261 @@ function processTtsQueue() {
   clearTimeout(safetyTimer);
   const estimatedMs = Math.max(2500, item.text.length * 95);
   safetyTimer = setTimeout(() => { window.ttsIdle(); }, estimatedMs);
+    try {
+    Android.speak(item.text, item.lang);
+  } catch (e) {
+    window.ttsIdle();
+  }
+}
+
+window.ttsIdle = () => {
+  clearTimeout(safetyTimer);
+  ttsBusy = false;
+  processTtsQueue();
+};
+
+function interruptSpeech() {
+  ttsQueue.length = 0;
+  ttsBusy = false;
+  clearTimeout(safetyTimer);
+  try { Android.stopSpeak(); } catch (e) {}
+}
+
+function maybeListen() {
+  if (!streamDone || ttsBusy || ttsQueue.length > 0) return;
+  if (quitAfter) { try { Android.exit(); } catch (e) {} return; }
+  setMode('listen', 'СЛУШАЮ');
+  resumeAt = Date.now() + 450;
+}
+
+function say(text, lang) {
+  const c = clean(text);
+  if (!c) return;
+  ttsQueue.push({ text: c, lang: lang || 'ru' });
+  processTtsQueue();
+}
+
+async function stt(blob, lang) {
+  const f = new FormData();
+  const ext = blob.type.includes('mp4') ? 'mp4' : (blob.type.includes('ogg') ? 'ogg' : 'webm');
+  f.append('file', blob, 'in.' + ext);
+  f.append('model', 'whisper-large-v3');
+  f.append('response_format', 'verbose_json');
+  f.append('temperature', '0');
+  if (lang) f.append('language', lang);
+  const r = await fetch(GROQ + 'audio/transcriptions', { method: 'POST', headers: { 'Authorization': 'Bearer ' + key }, body: f });
+  if (!r.ok) throw new Error('STT ' + r.status + ' ' + (await r.text()).slice(0, 70));
+  return r.json();
+}
+
+async function ask(text) {
+  interruptSpeech();
+  streamDone = false;
+  setMode('think', 'ДУМАЮ');
+  $('amsg').textContent = '';
+  history.push({ role: 'user', content: text });
+  history = history.slice(-10);
+
+  const r = await fetch(GROQ + 'chat/completions', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: MODEL, stream: true, temperature: 0.5, max_tokens: 320, reasoning_effort: 'low',
+      messages: new Array({ role: 'system', content: buildSystemPrompt() }).concat(history)
+    })
+  });
+  if (!r.ok) throw new Error('AI ' + r.status + ' ' + (await r.text()).slice(0, 70));
+
+  const rd = r.body.getReader(), dec = new TextDecoder();
+  let buf = '', full = '', pend = '', lang = 'ru', head = true;
+
+  const sentences = final => {
+    for (;;) {
+      const m = pend.match(/^([\s\S]{15,}?[.!?…])(\s|$)/);
+      if (!m) break;
+      say(m[1], lang);
+      pend = pend.slice(m[0].length);
+    }
+    if (final && pend.trim()) {
+      say(pend, lang);
+      pend = '';
+    }
+  };
+
+  const feed = tk => {
+    full += tk; pend += tk;
+    $('amsg').textContent = clean(full);
+    if (head) {
+      const m = pend.match(/^\s*\[L:([a-zA-Z-]+)\]\s*/);
+      if (m) { lang = m[1].toLowerCase().slice(0, 2); pend = pend.slice(m[0].length); head = false; }
+      else if (pend.trim().length > 12 || (pend.trim() && pend.trim()[0] !== '[')) head = false;
+      else return;
+    }
+    sentences(false);
+  };
+
+  for (;;) {
+    const { done, value } = await rd.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const lines = buf.split('\n'); buf = lines.pop();
+    for (const l of lines) {
+      if (!l.startsWith('data:')) continue;
+      const d = l.slice(5).trim(); if (!d || d === '[DONE]') continue;
+      try { feed(JSON.parse(d).choices[0].delta.content || ''); } catch (e) {}
+    }
+  }
+
+  const memMatch = full.match(/\[MEM:([^\]]+)\]/);
+  if (memMatch) {
+    const newFact = memMatch[1].trim();
+    if (newFact && !memory.includes(newFact)) {
+      memory = (memory ? memory + '; ' : '') + newFact;
+      memory = memory.slice(-400);
+      try { localStorage.setItem('jarvis_mem', memory); } catch (e) {}
+    }
+  }
+
+  sentences(true);
+  history.push({ role: 'assistant', content: clean(full) });
+  streamDone = true;
+  maybeListen();
+}
+
+async function processUserText(text) {
+  $('umsg').textContent = '«' + text + '»';
+  if (/(^|\s)(стоп|выход|отключись|отключиться|отключайся|заверши сеанс|stop|exit)(\s|$|[.,!?])/i.test(text)) {
+    quitAfter = true; streamDone = true; say('До связи, Усмонжон.', 'ru'); return;
+  }
+  await ask(text);
+}
+
+async function handleAudio(blob) {
+  setMode('think', 'РАСПОЗНАЮ');
+  streamDone = false;
+  try {
+    let j = await stt(blob);
+    const langs = new Array('azerbaijani', 'turkmen', 'tatar', 'bashkir');
+    if (langs.includes((j.language || '').toLowerCase())) j = await stt(blob, 'uz');
+    const text = (j.text || '').trim();
+    if (text.length < 2) { streamDone = true; maybeListen(); return; }
+    await processUserText(text);
+  } catch (e) {
+    $('amsg').textContent = '[' + String(e.message).slice(0, 110) + ']';
+    streamDone = true; maybeListen();
+  }
+}
+
+let stream, AC, an, buf, rec, chunks = new Array(), speaking = false, lastVoice = 0, startT = 0;
+const THRESH = 0.02, BARGE_THRESH = 0.065, SILENCE = 850, MIN = 380;
+const mimes = new Array('audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg');
+const MIME = mimes.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+
+function level() {
+  an.getFloatTimeDomainData(buf);
+  let s = 0;
+  for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i];
+  return Math.sqrt(s / buf.length);
+}
+
+function begin() {
+  chunks.length = 0;
+  rec = new MediaRecorder(stream, MIME ? { mimeType: MIME } : {});
+  rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  rec.start();
+  speaking = true;
+  startT = Date.now();
+  setMode('listen', 'ЗАПИСЬ ГОЛОСА...');
+}
+
+function finish(send) {
+  speaking = false;
+  const r = rec;
+  if (send) setMode('think', 'ОБРАБОТКА');
+  r.onstop = () => { if (send) handleAudio(new Blob(chunks, { type: r.mimeType || 'audio/webm' })); };
+  r.stop();
+}
+
+setInterval(() => {
+  if (!an) return;
+  const now = Date.now();
+  const v = level();
+  if (v > 0.01) audioBoost = Math.max(audioBoost, v);
+
+  if (mode === 'speak' && v > BARGE_THRESH) {
+    interruptSpeech();
+    streamDone = true;
+    setMode('listen', 'СЛУШАЮ');
+    lastVoice = now;
+    if (!speaking) begin();
+    return;
+  }
+
+  if (mode !== 'listen') {
+    if (speaking) finish(false);
+    return;
+  }
+  if (now < resumeAt) return;
+
+  if (v > THRESH) {
+    lastVoice = now;
+    if (!speaking) begin();
+  } else if (speaking && now - lastVoice > SILENCE) {
+    finish(lastVoice - startT > MIN);
+  }
+}, 50);
+
+async function tryMic() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) {
+    $('umsg').textContent = 'Разреши микрофон в настройках Android';
+    setTimeout(tryMic, 1500);
+    return;
+  }
+  AC = new (window.AudioContext || window.webkitAudioContext)();
+  await AC.resume();
+  an = AC.createAnalyser();
+  an.fftSize = 1024;
+  AC.createMediaStreamSource(stream).connect(an);
+  buf = new Float32Array(an.fftSize);
+  $('umsg').textContent = '';
+  streamDone = true;
+  say('Салом, Усмонжон! Системы в норме, я готов.', 'ru');
+}
+
+$('tsend').onclick = () => {
+  const val = $('tinput').value.trim();
+  if (!val) return;
+  $('tinput').value = '';
+  if (speaking) finish(false);
+  processUserText(val).catch(e => {
+    $('amsg').textContent = '[' + String(e.message).slice(0, 110) + ']';
+    streamDone = true; maybeListen();
+  });
+};
+$('tinput').onkeydown = e => { if (e.key === 'Enter') $('tsend').click(); };
+
+$('cfgBtn').onclick = () => {
+  $('k').value = key;
+  $('setup').style.display = 'flex';
+};
+
+$('off').onclick = () => {
+  interruptSpeech();
+  try { Android.exit(); } catch (e) {}
+};
+
+$('ksave').onclick = () => {
+  const v = $('k').value.trim();
+  if (!v.startsWith('gsk_')) { $('k').value = ''; $('k').placeholder = 'Ключ должен начинаться с gsk_'; return; }
+  key = v;
+  try { localStorage.setItem('groq_key', key); } catch (e) {}
+  $('setup').style.display = 'none';
+  if (!an) tryMic();
+};
+
+if (key) tryMic(); else $('setup').style.display = 'flex';
+</script>
+</body>
+</html>
