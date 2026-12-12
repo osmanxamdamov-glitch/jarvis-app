@@ -75,34 +75,33 @@ public class MainActivity extends Activity {
         });
     }
 
-    private Locale pickBestLocale(String lang) {
-        String code = (lang == null) ? "uz" : lang.trim().toLowerCase(Locale.ROOT);
-        Locale target;
-        if ("uz".equals(code)) {
-            target = new Locale("uz", "UZ");
-        } else if ("tr".equals(code)) {
-            target = new Locale("tr", "TR");
-        } else if ("en".equals(code)) {
-            target = Locale.US;
-        } else if ("ru".equals(code)) {
-            target = new Locale("ru", "RU");
-        } else {
-            target = Locale.forLanguageTag(code);
-        }
+    private boolean isSupported(Locale loc) {
+        if (tts == null || loc == null) return false;
+        int avail = tts.isLanguageAvailable(loc);
+        return avail == TextToSpeech.LANG_AVAILABLE
+                || avail == TextToSpeech.LANG_COUNTRY_AVAILABLE
+                || avail == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE;
+    }
 
-        int avail = tts.isLanguageAvailable(target);
-        if (avail == TextToSpeech.LANG_AVAILABLE || avail == TextToSpeech.LANG_COUNTRY_AVAILABLE || avail == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE) {
-            return target;
-        }
+    private Locale pickBestLocale(String lang) {
+        String code = (lang == null || lang.trim().isEmpty()) ? "uz" : lang.trim().toLowerCase(Locale.ROOT);
+        Locale primary;
+        if ("uz".equals(code)) primary = new Locale("uz", "UZ");
+        else if ("tr".equals(code)) primary = new Locale("tr", "TR");
+        else if ("en".equals(code)) primary = Locale.US;
+        else if ("ru".equals(code)) primary = new Locale("ru", "RU");
+        else primary = Locale.forLanguageTag(code);
+
+        if (isSupported(primary)) return primary;
+
+        Locale langOnly = new Locale(primary.getLanguage());
+        if (isSupported(langOnly)) return langOnly;
 
         if ("uz".equals(code)) {
             Locale tr = new Locale("tr", "TR");
-            int trAvail = tts.isLanguageAvailable(tr);
-            if (trAvail == TextToSpeech.LANG_AVAILABLE || trAvail == TextToSpeech.LANG_COUNTRY_AVAILABLE) {
-                return tr;
-            }
+            if (isSupported(tr)) return tr;
         }
-        return new Locale("ru", "RU");
+        return Locale.getDefault();
     }
 
     public class Bridge {
@@ -115,7 +114,7 @@ public class MainActivity extends Activity {
                 }
                 Locale chosen = pickBestLocale(lang);
                 tts.setLanguage(chosen);
-                tts.setSpeechRate("uz".equalsIgnoreCase(lang) ? 0.94f : 1.03f);
+                tts.setSpeechRate("uz".equalsIgnoreCase(lang) ? 0.92f : 1.0f);
                 pending++;
                 int res = tts.speak(text, TextToSpeech.QUEUE_ADD, null, "u" + (++uid));
                 if (res != TextToSpeech.SUCCESS) {
