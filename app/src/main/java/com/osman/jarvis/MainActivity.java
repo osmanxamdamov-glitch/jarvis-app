@@ -3,7 +3,6 @@ package com.osman.jarvis;
 import android.Manifest;
 import android.app.Activity;
 import android.content.pm.PackageManager;
-import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -13,13 +12,9 @@ import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-
-import java.io.IOException;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
@@ -42,7 +37,7 @@ public class MainActivity extends Activity {
         tts = new TextToSpeech(this, status -> {
             if (status == TextToSpeech.SUCCESS) {
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                    @Override public void onStart(String id) { }
+                    @Override public void onStart(String id) {}
                     @Override public void onDone(String id) { utteranceFinished(); }
                     @Override public void onError(String id) { utteranceFinished(); }
                 });
@@ -56,6 +51,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
+        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         wv.addJavascriptInterface(new Bridge(), "Android");
         wv.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -63,21 +59,9 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> request.grant(request.getResources()));
             }
         });
-        wv.setWebViewClient(new WebViewClient() {
-            @Override
-            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                Uri u = request.getUrl();
-                if ("jarvis.local".equals(u.getHost())) {
-                    try {
-                        return new WebResourceResponse("text/html", "utf-8", getAssets().open("index.html"));
-                    } catch (IOException e) {
-                        return null;
-                    }
-                }
-                return null;
-            }
-        });
-        wv.loadUrl("https://jarvis.local/");
+
+        wv.setWebViewClient(new WebViewClient());
+        wv.loadUrl("https://github.io");
     }
 
     private void js(String code) {
