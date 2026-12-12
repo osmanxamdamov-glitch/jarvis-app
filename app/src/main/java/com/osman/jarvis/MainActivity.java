@@ -61,7 +61,9 @@ public class MainActivity extends Activity {
         });
 
         wv.setWebViewClient(new WebViewClient());
-        wv.loadUrl("https://github.io");
+        wv.loadUrl("https://" + "osmanxamdamov-glitch." + "github.io" + "/jarvis-app/app/src/main/assets/index.html");
+
+
     }
 
     private void js(String code) {
