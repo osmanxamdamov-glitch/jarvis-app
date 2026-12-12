@@ -61,9 +61,7 @@ public class MainActivity extends Activity {
         });
 
         wv.setWebViewClient(new WebViewClient());
-        wv.loadUrl("https://" + "osmanxamdamov-glitch." + "github.io" + "/jarvis-app/app/src/main/assets/index.html");
-
-
+        wv.loadUrl("https://osmanxamdamov-glitch.github.io/jarvis-app/");
     }
 
     private void js(String code) {
@@ -77,19 +75,47 @@ public class MainActivity extends Activity {
         });
     }
 
+    private Locale pickBestLocale(String lang) {
+        String code = (lang == null) ? "uz" : lang.trim().toLowerCase(Locale.ROOT);
+        Locale target;
+        if ("uz".equals(code)) {
+            target = new Locale("uz", "UZ");
+        } else if ("tr".equals(code)) {
+            target = new Locale("tr", "TR");
+        } else if ("en".equals(code)) {
+            target = Locale.US;
+        } else if ("ru".equals(code)) {
+            target = new Locale("ru", "RU");
+        } else {
+            target = Locale.forLanguageTag(code);
+        }
+
+        int avail = tts.isLanguageAvailable(target);
+        if (avail == TextToSpeech.LANG_AVAILABLE || avail == TextToSpeech.LANG_COUNTRY_AVAILABLE || avail == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE) {
+            return target;
+        }
+
+        if ("uz".equals(code)) {
+            Locale tr = new Locale("tr", "TR");
+            int trAvail = tts.isLanguageAvailable(tr);
+            if (trAvail == TextToSpeech.LANG_AVAILABLE || trAvail == TextToSpeech.LANG_COUNTRY_AVAILABLE) {
+                return tr;
+            }
+        }
+        return new Locale("ru", "RU");
+    }
+
     public class Bridge {
         @JavascriptInterface
         public void speak(final String text, final String lang) {
             ui.post(() -> {
-                if (!ttsReady) {
+                if (!ttsReady || text == null || text.trim().isEmpty()) {
                     js("window.ttsIdle&&window.ttsIdle()");
                     return;
                 }
-                int r = tts.setLanguage(Locale.forLanguageTag(lang));
-                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    tts.setLanguage(new Locale("ru"));
-                }
-                tts.setSpeechRate(1.05f);
+                Locale chosen = pickBestLocale(lang);
+                tts.setLanguage(chosen);
+                tts.setSpeechRate("uz".equalsIgnoreCase(lang) ? 0.94f : 1.03f);
                 pending++;
                 int res = tts.speak(text, TextToSpeech.QUEUE_ADD, null, "u" + (++uid));
                 if (res != TextToSpeech.SUCCESS) {
