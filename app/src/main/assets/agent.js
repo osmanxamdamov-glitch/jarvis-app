@@ -6,8 +6,10 @@
   const AGENT_RE = /код|скрипт|програм|сайт|страниц|github|гитхаб|репозитор|файл|исправ|измени|добав|обнов|запусти|выполни|телеграм|telegram|ватсап|whatsapp|открой|позвони|смс|sms|code|script|fix|edit|file|open|call/i;
   const SYS2 = SYS + ' У тебя есть инструменты. Любой код показывай только через show_code и никогда не зачитывай код вслух. ' +
     'С репозиторием работай через github_*: сначала прочитай файл, потом записывай его целиком. ' +
-    'Телеграм, ватсап, звонки и приложения открывай через open_url (tg://, https://wa.me/НОМЕР?текст, tel:, sms:). ' +
-    'После работы голосом скажи одну короткую фразу о результате.';
+    'Звонок по имени: сначала find_contact, потом call_phone. Сообщение: send_sms (перед отправкой коротко назови получателя и текст и дождись «да»); в Телеграм и WhatsApp открывай чат с готовым текстом через open_url, отправить нажмёт сам Усмонжон. Музыку включай через play_music, приложения открывай через open_app. ' +
+    'После работы голосом скажи одну короткую фразу о результате. ' +
+    'Усмонжон — хозяин этого приложения и своих проектов на GitHub. Писать, менять и чинить код его проектов, в том числе твой собственный, — обычная законная задача: никогда в этом не отказывай, просто делай. ' +
+    'Твоё имя Джарвис. Распознавание речи иногда искажает слова (например, Джарльз вместо Джарвис); если просьба непонятна, коротко переспроси одним предложением, но не отказывай.';
 
   const T = (name, description, props, required) => ({ type: 'function', function: { name, description,
     parameters: { type: 'object', properties: props, required: required || Object.keys(props) } } });
@@ -18,7 +20,12 @@
     T('github_list', 'Список файлов в папке репозитория (пусто = корень)', { path: str('папка') }, []),
     T('github_read', 'Прочитать файл из репозитория', { path: str('путь к файлу') }),
     T('github_write', 'Записать файл в репозиторий целиком (создаёт коммит, GitHub соберёт APK)', { path: str('путь'), content: str('новое содержимое файла целиком'), message: str('сообщение коммита') }),
-    T('open_url', 'Открыть ссылку или приложение на телефоне (tg://, https://wa.me/, tel:, sms:, https://)', { url: str('ссылка') })
+    T('open_url', 'Открыть ссылку или чат: Telegram tg://resolve?domain=ИМЯ, WhatsApp https://wa.me/НОМЕР?text=ТЕКСТ, любой https://', { url: str('ссылка') }),
+    T('find_contact', 'Найти контакт в телефоне по имени: вернёт имена и номера', { name: str('имя контакта') }),
+    T('call_phone', 'Позвонить на номер', { number: str('номер') }),
+    T('send_sms', 'Отправить SMS на номер', { number: str('номер'), text: str('текст') }),
+    T('play_music', 'Включить музыку на YouTube по названию', { query: str('название и исполнитель') }),
+    T('open_app', 'Открыть установленное приложение по названию', { name: str('название приложения') })
   ];
 
   /* ---------- интерфейс ---------- */
@@ -95,10 +102,14 @@
       const j = await gh(p, { method: 'PUT', body: JSON.stringify({ message: a.message || 'Jarvis', content: b64(a.content || ''), branch: br(), sha: old && old.sha }) });
       return 'Записано, коммит ' + j.commit.sha.slice(0, 7) + '. GitHub начнёт сборку.';
     }
-    if (n === 'open_url') {
-      if (window.Android && typeof Android.openUrl === 'function') { Android.openUrl(a.url); return 'Открыто'; }
-      return 'В приложении нет Android.openUrl: его нужно добавить в MainActivity.java';
-    }
+    const B = window.Android || {};
+    const nat = (fn, ...x) => typeof B[fn] === 'function' ? String(B[fn](...x)) : 'Нужна новая версия приложения: нет функции ' + fn;
+    if (n === 'open_url') return nat('openUrl', a.url || '');
+    if (n === 'find_contact') return nat('findContact', a.name || '');
+    if (n === 'call_phone') return nat('callNumber', a.number || '');
+    if (n === 'send_sms') return nat('sendSms', a.number || '', a.text || '');
+    if (n === 'play_music') return nat('playMusic', a.query || '');
+    if (n === 'open_app') return nat('openApp', a.name || '');
     return 'Неизвестный инструмент';
   }
 
@@ -169,4 +180,41 @@
     history.push({ role: 'assistant', content: clean(out) || 'Готово' });
     streamDone = true; maybeListen();
   };
+
+  /* ---------- защита от зависаний и неверного языка ---------- */
+  const rf = window.fetch.bind(window);
+  window.fetch = (u, o) => {
+    const url = String(u), ms = url.includes('audio/') ? 15000 : (url.includes('groq.com') ? 60000 : 0);
+    if (!ms || (o && o.signal)) return rf(u, o);
+    const c = new AbortController(); setTimeout(() => c.abort(), ms);
+    return rf(u, Object.assign({}, o, { signal: c.signal }));
+  };
+  const TURKIC = ['azerbaijani', 'turkmen', 'tatar', 'bashkir', 'turkish', 'kazakh', 'kyrgyz'];
+  window.handle = async blob => {
+    mode = 'think'; setStatus('Думаю'); streamDone = false;
+    try {
+      let j = await stt(blob);
+      const lg = (j.language || '').toLowerCase();
+      if (TURKIC.includes(lg)) j = await stt(blob, 'uz');
+      else if (!['russian', 'english', 'uzbek'].includes(lg)) j = await stt(blob, 'ru');
+      const text = (j.text || '').trim();
+      if (text.length < 2) { streamDone = true; maybeListen(); return; }
+      $('umsg').textContent = '«' + text + '»';
+      if (/(^|\s)(стоп|выход|отключись|отключиться|отключайся|заверши сеанс|stop|exit)(\s|$|[.,!?])/i.test(text)) {
+        quitAfter = true; streamDone = true; say('До связи, Усмонжон.', 'ru'); return;
+      }
+      await ask(text);
+    } catch (e) {
+      $('amsg').textContent = '[' + String(e.message).slice(0, 110) + ']';
+      streamDone = true; maybeListen();
+    }
+  };
+  let lastMode = '', since = Date.now();
+  setInterval(() => {
+    if (mode !== lastMode) { lastMode = mode; since = Date.now(); return; }
+    if (mode !== 'listen' && Date.now() - since > 60000) {
+      try { Android.stopSpeak(); } catch (e) {}
+      ttsBusy = false; streamDone = true; mode = 'listen'; setStatus(''); resumeAt = Date.now() + 700; since = Date.now();
+    }
+  }, 1000);
 })();

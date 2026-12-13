@@ -2,12 +2,21 @@ package com.osman.jarvis;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.SearchManager;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.ContactsContract;
+import android.provider.MediaStore;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
+import android.telephony.SmsManager;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
@@ -15,7 +24,13 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     private WebView wv;
@@ -30,9 +45,13 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+        List<String> need = new ArrayList<>();
+        String[] perms = {Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS,
+                Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS};
+        for (String p : perms) {
+            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) need.add(p);
         }
+        if (!need.isEmpty()) requestPermissions(need.toArray(new String[0]), 1);
 
         tts = new TextToSpeech(this, status -> {
             if (status == TextToSpeech.SUCCESS) {
@@ -104,6 +123,36 @@ public class MainActivity extends Activity {
         return Locale.getDefault();
     }
 
+    /** Выбирает самый качественный установленный голос для языка (звучит естественнее). */
+    private void applyBestVoice(Locale loc) {
+        try {
+            Set<Voice> all = tts.getVoices();
+            if (all == null) return;
+            Voice best = null;
+            for (Voice v : all) {
+                if (!v.getLocale().getLanguage().equals(loc.getLanguage())) continue;
+                if (v.getFeatures() != null && v.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) continue;
+                if (best == null || v.getQuality() > best.getQuality()) best = v;
+            }
+            if (best != null) tts.setVoice(best);
+        } catch (Exception ignored) {}
+    }
+
+    private void askPermission(final String perm, final int code) {
+        ui.post(() -> requestPermissions(new String[]{perm}, code));
+    }
+
+    private String view(String url) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return "ok";
+        } catch (Exception e) {
+            return "error: " + e.getMessage();
+        }
+    }
+
     public class Bridge {
         @JavascriptInterface
         public void speak(final String text, final String lang) {
@@ -114,6 +163,7 @@ public class MainActivity extends Activity {
                 }
                 Locale chosen = pickBestLocale(lang);
                 tts.setLanguage(chosen);
+                applyBestVoice(chosen);
                 tts.setSpeechRate("uz".equalsIgnoreCase(lang) ? 0.92f : 1.0f);
                 pending++;
                 int res = tts.speak(text, TextToSpeech.QUEUE_ADD, null, "u" + (++uid));
@@ -127,7 +177,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void stopSpeak() {
             ui.post(() -> {
-                tts.stop();
+                if (tts != null) tts.stop();
                 pending = 0;
             });
         }
@@ -135,6 +185,116 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void exit() {
             ui.post(() -> finishAndRemoveTask());
+        }
+
+        @JavascriptInterface
+        public String openUrl(String url) {
+            return view(url);
+        }
+
+        @JavascriptInterface
+        public String findContact(String name) {
+            if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                askPermission(Manifest.permission.READ_CONTACTS, 2);
+                return "error: нет доступа к контактам. Окно разрешения открыто: попроси Усмонжона разрешить и повторить.";
+            }
+            JSONArray out = new JSONArray();
+            Set<String> seen = new HashSet<>();
+            String q = name == null ? "" : name.toLowerCase(Locale.ROOT).trim();
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                        new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                                ContactsContract.CommonDataKinds.Phone.NUMBER}, null, null, null);
+                while (c != null && c.moveToNext() && out.length() < 5) {
+                    String n = c.getString(0);
+                    String num = c.getString(1);
+                    if (n == null || num == null) continue;
+                    if (!n.toLowerCase(Locale.ROOT).contains(q)) continue;
+                    String clean = num.replaceAll("[^0-9+]", "");
+                    if (!seen.add(clean)) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("name", n);
+                    o.put("number", clean);
+                    out.put(o);
+                }
+            } catch (Exception e) {
+                return "error: " + e.getMessage();
+            } finally {
+                if (c != null) c.close();
+            }
+            return out.length() == 0 ? "error: контакт не найден" : out.toString();
+        }
+
+        @JavascriptInterface
+        public String callNumber(String number) {
+            try {
+                String n = number.replaceAll("[^0-9+*#]", "");
+                boolean ok = checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED;
+                if (!ok) askPermission(Manifest.permission.CALL_PHONE, 3);
+                Intent i = new Intent(ok ? Intent.ACTION_CALL : Intent.ACTION_DIAL, Uri.parse("tel:" + n));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return ok ? "ok: звоню" : "ok: открыт набор номера, нужно нажать вызов";
+            } catch (Exception e) {
+                return "error: " + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public String sendSms(String number, String text) {
+            if (checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+                askPermission(Manifest.permission.SEND_SMS, 4);
+                return "error: нет разрешения на SMS. Окно открыто: попроси разрешить и повторить.";
+            }
+            try {
+                String n = number.replaceAll("[^0-9+]", "");
+                SmsManager sm = android.os.Build.VERSION.SDK_INT >= 31
+                        ? getSystemService(SmsManager.class) : SmsManager.getDefault();
+                sm.sendMultipartTextMessage(n, null, sm.divideMessage(text), null, null);
+                return "ok: SMS отправлено";
+            } catch (Exception e) {
+                return "error: " + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public String playMusic(String query) {
+            try {
+                Intent i = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+                i.putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*");
+                i.putExtra(SearchManager.QUERY, query);
+                i.setPackage("com.google.android.apps.youtube.music");
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return "ok: включаю в YouTube Music";
+            } catch (Exception e) {
+                String r = view("https://www.youtube.com/results?search_query=" + Uri.encode(query));
+                return "ok".equals(r) ? "ok: открыл поиск YouTube, первый результат нужно нажать" : r;
+            }
+        }
+
+        @JavascriptInterface
+        public String openApp(String name) {
+            try {
+                PackageManager pm = getPackageManager();
+                String q = name.toLowerCase(Locale.ROOT).trim();
+                Intent found = null;
+                String foundLabel = "";
+                for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
+                    Intent li = pm.getLaunchIntentForPackage(ai.packageName);
+                    if (li == null) continue;
+                    String label = String.valueOf(pm.getApplicationLabel(ai)).toLowerCase(Locale.ROOT);
+                    if (label.equals(q)) { found = li; foundLabel = label; break; }
+                    if (found == null && label.contains(q)) { found = li; foundLabel = label; }
+                }
+                if (found == null) return "error: приложение не найдено";
+                found.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(found);
+                return "ok: открыл " + foundLabel;
+            } catch (Exception e) {
+                return "error: " + e.getMessage();
+            }
         }
     }
 
