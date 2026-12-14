@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_desc">Позволяет Джарвису видеть экран и по вашей голосовой команде нажимать кнопки, вводить текст и прокручивать.</string>
+</resources>
