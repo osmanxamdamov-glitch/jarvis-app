@@ -1,0 +1,500 @@
+name: Build Super JARVIS APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-jarvis-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Generate Complete JARVIS Android Project
+        run: |
+          mkdir -p app/src/main/java/com/osman/jarvis
+          mkdir -p app/src/main/assets
+          mkdir -p app/src/main/res/values
+
+          cat << 'EOF' > settings.gradle
+          rootProject.name = "JarvisSuperAI"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          buildscript {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+              dependencies {
+                  classpath 'com.android.tools.build:gradle:8.2.2'
+              }
+          }
+          allprojects {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.osman.jarvis'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.osman.jarvis"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "2.0-HYPERCORE"
+              }
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.6.1'
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+              <application
+                  android:allowBackup="true"
+                  android:label="JARVIS AI"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@style/Theme.AppCompat.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/osman/jarvis/MainActivity.java
+          package com.osman.jarvis;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.PermissionRequest;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Toast;
+          import androidx.appcompat.app.AppCompatActivity;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+
+          public class MainActivity extends AppCompatActivity {
+              private WebView webView;
+              private ValueCallback<Uri[]> filePathCallback;
+              private static final int FILE_CHOOSER_RESULT_CODE = 1001;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      ActivityCompat.requestPermissions(this, new String[]{
+                          Manifest.permission.RECORD_AUDIO,
+                          Manifest.permission.READ_EXTERNAL_STORAGE
+                      }, 1);
+                  }
+
+                  webView = new WebView(this);
+                  setContentView(webView);
+
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setAllowFileAccess(true);
+                  settings.setAllowContentAccess(true);
+                  settings.setDatabaseEnabled(true);
+                  settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+
+                  webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
+                  webView.setWebViewClient(new WebViewClient());
+
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(final PermissionRequest request) {
+                          request.grant(request.getResources());
+                      }
+
+                      @Override
+                      public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                          if (MainActivity.this.filePathCallback != null) {
+                              MainActivity.this.filePathCallback.onReceiveValue(null);
+                          }
+                          MainActivity.this.filePathCallback = filePathCallback;
+                          Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          intent.setType("*/*");
+                          startActivityForResult(Intent.createChooser(intent, "Выберите файл для JARVIS"), FILE_CHOOSER_RESULT_CODE);
+                          return true;
+                      }
+                  });
+
+                  webView.loadUrl("file:///android_asset/index.html");
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  super.onActivityResult(requestCode, resultCode, data);
+                  if (requestCode == FILE_CHOOSER_RESULT_CODE) {
+                      if (filePathCallback == null) return;
+                      Uri[] results = null;
+                      if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                          results = new Uri[]{data.getData()};
+                      }
+                      filePathCallback.onReceiveValue(results);
+                      filePathCallback = null;
+                  }
+              }
+
+              public class AndroidBridge {
+                  @JavascriptInterface
+                  public String execute(String command, String param) {
+                      try {
+                          if ("open_app".equals(command)) {
+                              Intent launchIntent = getPackageManager().getLaunchIntentForPackage(param);
+                              if (launchIntent != null) {
+                                  startActivity(launchIntent);
+                                  return "Приложение " + param + " запущено.";
+                              }
+                              return "Пакет " + param + " не найден на устройстве.";
+                          } else if ("open_url".equals(command)) {
+                              Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(param));
+                              startActivity(browserIntent);
+                              return "Открыта ссылка: " + param;
+                          } else if ("toast".equals(command)) {
+                              runOnUiThread(() -> Toast.makeText(MainActivity.this, param, Toast.LENGTH_LONG).show());
+                              return "Уведомление показано.";
+                          }
+                          return "Команда выполнена: " + command;
+                      } catch (Exception e) {
+                          return "Ошибка AndroidBridge: " + e.getMessage();
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/assets/index.html
+          <!DOCTYPE html>
+          <html lang="ru">
+          <head>
+            <meta charset="UTF-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+            <title>JARVIS HYPERCORE</title>
+            <style>
+              :root { --bg: #060913; --panel: #0f172a; --accent: #00f0ff; --text: #e2e8f0; }
+              * { box-sizing: border-box; font-family: 'Segoe UI', Roboto, monospace; }
+              body { margin: 0; background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100vh; }
+              header { padding: 12px 15px; background: var(--panel); border-bottom: 1px solid #1e293b; display: flex; justify-content: space-between; align-items: center; }
+              header h1 { margin: 0; font-size: 15px; color: var(--accent); letter-spacing: 1.5px; }
+              button { background: #1e293b; color: var(--accent); border: 1px solid var(--accent); padding: 7px 11px; border-radius: 6px; cursor: pointer; font-weight: bold; }
+              button:active { background: var(--accent); color: #000; }
+              #settings { display: none; padding: 12px; background: #0b1120; border-bottom: 1px solid #1e293b; gap: 8px; flex-direction: column; }
+              #settings input { width: 100%; padding: 9px; background: #1e293b; border: 1px solid #334155; color: #fff; border-radius: 5px; }
+              #chat { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+              .msg { max-width: 88%; padding: 10px 14px; border-radius: 10px; line-height: 1.45; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+              .user { align-self: flex-end; background: #0284c7; color: #fff; }
+              .ai { align-self: flex-start; background: var(--panel); border: 1px solid #1e293b; }
+              .sys { align-self: center; font-size: 12px; color: #38bdf8; background: rgba(56, 189, 248, 0.12); padding: 4px 10px; border-radius: 16px; }
+              #filePreview { padding: 5px 14px; font-size: 12px; color: #4ade80; display: none; background: #0b1120; }
+              #controls { padding: 10px; background: var(--panel); display: flex; gap: 6px; align-items: center; border-top: 1px solid #1e293b; }
+              #prompt { flex: 1; padding: 10px; border-radius: 8px; border: 1px solid #334155; background: #020617; color: #fff; resize: none; height: 42px; }
+            </style>
+          </head>
+          <body>
+            <header>
+              <h1>⚡ J.A.R.V.I.S. AI</h1>
+              <div>
+                <button onclick="clearHistory()">🗑️</button>
+                <button onclick="toggleSettings()">⚙️ Ключи</button>
+              </div>
+            </header>
+
+            <div id="settings">
+              <input id="openaiKey" type="password" placeholder="OpenAI API Key (sk-...)" />
+              <input id="tavilyKey" type="password" placeholder="Tavily Search Key (tvly-... для интернета)" />
+              <input id="ghToken" type="password" placeholder="GitHub Token (ghp_... для управления кодом)" />
+              <input id="ghUser" type="text" placeholder="Ваш логин GitHub" />
+              <button onclick="saveKeys()">💾 Сохранить настройки</button>
+            </div>
+
+            <div id="chat">
+              <div class="msg ai">Я в сети. Могу искать информацию в интернете, читать ваши файлы, писать код и загружать его прямо в GitHub.</div>
+            </div>
+
+            <div id="filePreview"></div>
+
+            <div id="controls">
+              <input type="file" id="fileInput" style="display:none" onchange="handleFile(event)" />
+              <button onclick="document.getElementById('fileInput').click()">📎</button>
+              <button id="micBtn" onclick="startVoice()">🎤</button>
+              <textarea id="prompt" placeholder="Введите команду..."></textarea>
+              <button onclick="sendMessage()">➤</button>
+            </div>
+
+            <script>
+              let attachedFile = { name: "", content: "" };
+              let history = JSON.parse(localStorage.getItem("jarvis_history") || "[]");
+
+              ["openaiKey", "tavilyKey", "ghToken", "ghUser"].forEach(id => {
+                document.getElementById(id).value = localStorage.getItem(id) || "";
+              });
+
+              function toggleSettings() {
+                const s = document.getElementById("settings");
+                s.style.display = s.style.display === "flex" ? "none" : "flex";
+              }
+
+              function saveKeys() {
+                ["openaiKey", "tavilyKey", "ghToken", "ghUser"].forEach(id => {
+                  localStorage.setItem(id, document.getElementById(id).value.trim());
+                });
+                toggleSettings();
+                addMsg("sys", "API-ключи сохранены.");
+              }
+
+              function clearHistory() {
+                history = [];
+                localStorage.removeItem("jarvis_history");
+                document.getElementById("chat").innerHTML = '<div class="msg ai">Память очищена. Жду указаний.</div>';
+              }
+
+              function handleFile(e) {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  attachedFile = { name: file.name, content: reader.result.slice(0, 40000) };
+                  const p = document.getElementById("filePreview");
+                  p.style.display = "block";
+                  p.innerText = `📄 Загружен: ${file.name} (${file.size} байт)`;
+                };
+                reader.readAsText(file);
+              }
+
+              function startVoice() {
+                const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+                if (!SpeechRecognition) return alert("Голосовой ввод не поддерживается.");
+                const rec = new SpeechRecognition();
+                rec.lang = "ru-RU";
+                document.getElementById("micBtn").innerText = "🔴";
+                rec.onresult = (e) => {
+                  document.getElementById("prompt").value = e.results[0][0].transcript;
+                  document.getElementById("micBtn").innerText = "🎤";
+                  sendMessage();
+                };
+                rec.onerror = () => { document.getElementById("micBtn").innerText = "🎤"; };
+                rec.start();
+              }
+
+              function addMsg(role, text) {
+                const chat = document.getElementById("chat");
+                const div = document.createElement("div");
+                div.className = `msg ${role}`;
+                div.innerText = text;
+                chat.appendChild(div);
+                chat.scrollTop = chat.scrollHeight;
+              }
+
+              const tools = [
+                {
+                  type: "function",
+                  function: {
+                    name: "web_search",
+                    description: "Поиск свежей информации и документации в интернете",
+                    parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] }
+                  }
+                },
+                {
+                  type: "function",
+                  function: {
+                    name: "github_push_file",
+                    description: "Создать или обновить файл с кодом в репозитории GitHub",
+                    parameters: {
+                      type: "object",
+                      properties: {
+                        repo: { type: "string" },
+                        path: { type: "string" },
+                        code: { type: "string" },
+                        commit_msg: { type: "string" }
+                      },
+                      required: ["repo", "path", "code", "commit_msg"]
+                    }
+                  }
+                },
+                {
+                  type: "function",
+                  function: {
+                    name: "phone_control",
+                    description: "Управление телефоном (open_app, open_url, toast)",
+                    parameters: {
+                      type: "object",
+                      properties: {
+                        command: { type: "string" },
+                        param: { type: "string" }
+                      },
+                      required: ["command", "param"]
+                    }
+                  }
+                }
+              ];
+
+              async function runTool(name, args) {
+                if (name === "web_search") {
+                  addMsg("sys", `🌐 Поиск в сети: "${args.query}"...`);
+                  const key = localStorage.getItem("tavilyKey");
+                  if (!key) return "Ошибка: не указан Tavily API Key в настройках.";
+                  const res = await fetch("https://api.tavily.com/search", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ api_key: key, query: args.query, max_results: 4 })
+                  });
+                  return JSON.stringify(await res.json());
+                }
+                if (name === "github_push_file") {
+                  addMsg("sys", `🐙 Отправка в GitHub: ${args.repo}/${args.path}...`);
+                  const token = localStorage.getItem("ghToken");
+                  const owner = localStorage.getItem("ghUser");
+                  if (!token || !owner) return "Ошибка: не указаны GitHub Token или логин.";
+                  const url = `https://api.github.com/repos/${owner}/${args.repo}/contents/${args.path}`;
+                  let sha = undefined;
+                  const check = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+                  if (check.ok) sha = (await check.json()).sha;
+                  const contentBase64 = btoa(unescape(encodeURIComponent(args.code)));
+                  const res = await fetch(url, {
+                    method: "PUT",
+                    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+                    body: JSON.stringify({ message: args.commit_msg, content: contentBase64, sha })
+                  });
+                  const data = await res.json();
+                  return res.ok ? `Готово: ${data.content.html_url}` : `Ошибка GitHub: ${JSON.stringify(data)}`;
+                }
+                if (name === "phone_control") {
+                  addMsg("sys", `📱 Команда телефону: ${args.command} -> ${args.param}`);
+                  if (window.AndroidBridge) return window.AndroidBridge.execute(args.command, args.param);
+                  return "AndroidBridge недоступен.";
+                }
+              }
+
+              async function sendMessage() {
+                const input = document.getElementById("prompt");
+                const text = input.value.trim();
+                const apiKey = localStorage.getItem("openaiKey");
+                if (!text && !attachedFile.content) return;
+                if (!apiKey) { toggleSettings(); return alert("Введите OpenAI API Key!"); }
+
+                let userContent = text;
+                if (attachedFile.content) {
+                  userContent += `
+
+[Файл: ${attachedFile.name}]
+${attachedFile.content}`;
+                  attachedFile = { name: "", content: "" };
+                  document.getElementById("filePreview").style.display = "none";
+                }
+
+                addMsg("user", text || "Анализ прикрепленного файла");
+                input.value = "";
+                history.push({ role: "user", content: userContent });
+
+                const sysPrompt = {
+                  role: "system",
+                  content: "Ты JARVIS — персональный ИИ-помощник в смартфоне. У тебя есть доступ в интернет (web_search), умение писать код, анализировать файлы и публиковать код напрямую в GitHub (github_push_file). Отвечай чётко, без воды, на языке пользователя."
+                };
+
+                try {
+                  let messages = [sysPrompt, ...history.slice(-12)];
+                  let res = await fetch("https://api.openai.com/v1/chat/completions", {
+                    method: "POST",
+                    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+                    body: JSON.stringify({ model: "gpt-4o", messages, tools })
+                  }).then(r => r.json());
+
+                  let msg = res.choices[0].message;
+                  while (msg.tool_calls && msg.tool_calls.length > 0) {
+                    messages.push(msg);
+                    for (const tc of msg.tool_calls) {
+                      const args = JSON.parse(tc.function.arguments);
+                      const result = await runTool(tc.function.name, args);
+                      messages.push({ role: "tool", tool_call_id: tc.id, content: result });
+                    }
+                    res = await fetch("https://api.openai.com/v1/chat/completions", {
+                      method: "POST",
+                      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+                      body: JSON.stringify({ model: "gpt-4o", messages, tools })
+                    }).then(r => r.json());
+                    msg = res.choices[0].message;
+                  }
+
+                  history.push({ role: "assistant", content: msg.content });
+                  localStorage.setItem("jarvis_history", JSON.stringify(history.slice(-20)));
+                  addMsg("ai", msg.content);
+                } catch (err) {
+                  addMsg("sys", `Ошибка: ${err.message}`);
+                }
+              }
+            </script>
+          </body>
+          </html>
+          EOF
+
+      - name: Initialize Gradle Wrapper & Build APK
+        run: |
+          gradle wrapper --gradle-version 8.5
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload JARVIS APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-SUPER-AI-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
