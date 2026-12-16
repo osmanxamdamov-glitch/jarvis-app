@@ -1,5 +1,13 @@
 if (n === 'open_app') return nat('openApp', a.name || '');
-    if (n === 'google_search') { const res = await fetch('https://search.openclaw.ai/search?q=' + encodeURIComponent(a.query)); return (await res.json()).content || 'ничего не найдено'; }/* agent.js: режим программиста и агента для Jarvis. Подключается после основного скрипта. */
+    if (n === 'google_search') { 
+        try {
+            const res = await fetch('https://search.openclaw.ai/search?q=' + encodeURIComponent(a.query)); 
+            const data = await res.json();
+            return data.content || 'ничего не найдено'; 
+        } catch (e) {
+            return 'Ошибка сети: ' + e.message;
+        }
+    }/* agent.js: режим программиста и агента для Jarvis. Подключается после основного скрипта. */
 (() => {
   const L = k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
   const S = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
